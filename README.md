@@ -6,6 +6,16 @@ logs, server health and your coding agents, per host.
 
 It is a personal project. There are no releases; you build it yourself.
 
+<p>
+  <img src="docs/screenshots/home.png" width="19%" alt="Host list: a connected host with load, memory and disk, two pinned commands, and shortcuts to terminal, files, tunnels, health, logs and agents">
+  <img src="docs/screenshots/terminal.png" width="19%" alt="Terminal with command suggestions and the extra key row">
+  <img src="docs/screenshots/agents.png" width="19%" alt="Agents: a Claude Code session waiting for an answer, with the choices to pick from">
+  <img src="docs/screenshots/logs.png" width="19%" alt="Log viewer following a file, with warnings and errors coloured">
+  <img src="docs/screenshots/files.png" width="19%" alt="File browser on a host">
+</p>
+
+The screenshots show a test server with made-up hosts and files.
+
 ## What it does
 
 **Terminal**
