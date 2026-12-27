@@ -1,0 +1,6 @@
+-keep class net.schmizz.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn net.schmizz.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.slf4j.**
+-dontwarn sun.security.x509.X509Key

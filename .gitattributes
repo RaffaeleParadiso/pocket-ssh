@@ -1,0 +1,6 @@
+# Keep the line endings the files already have.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.png binary
+*.webp binary

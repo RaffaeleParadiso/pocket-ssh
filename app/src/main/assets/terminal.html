@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<link rel="stylesheet" href="xterm.min.css"/>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  width: 100%; height: 100%; background: #000; overflow: hidden;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  overscroll-behavior: none; touch-action: none;
+}
+#terminal { width: 100%; height: 100%; }
+.xterm { height: 100%; padding: 6px 6px 2px 6px; }
+/* Scrolling is driven by our own touch handler (see below). */
+.xterm-viewport { overflow-y: hidden !important; }
+.xterm-screen { will-change: transform; }
+/* Every touch must land on the screen layer itself, which is never
+   replaced. xterm rebuilds the text spans on each redraw; a touch that
+   started on one of them would lose all its later events the moment the
+   span is removed, freezing a scroll halfway. */
+.xterm .xterm-screen * { pointer-events: none; }
+/* Selection handles: the two drops under the ends of a selection, as in
+   any Android text. The wrapper is the touch target, the drop is what
+   is seen. */
+#handles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 10; }
+.handle {
+  position: absolute; left: 0; top: 0; width: 44px; height: 44px;
+  display: none; pointer-events: auto; touch-action: none;
+}
+.handle .drop { position: absolute; top: 0; width: 20px; height: 20px; background: #F2A93B; }
+/* A handle hangs to the left of its point or to the right of it. */
+.handle.left .drop { right: 0; border-radius: 50% 0 50% 50%; }
+.handle.right .drop { left: 0; border-radius: 0 50% 50% 50%; }
+#errbox {
+  position: absolute; inset: 0;
+  display: none; padding: 20px;
+  background: #000; color: #f2666a;
+  font-family: monospace; font-size: 12px;
+  white-space: pre-wrap; overflow: auto;
+  z-index: 20;
+}
+</style>
+</head>
+<body>
+<div id="terminal"></div>
+<div id="handles"><div class="handle start"><div class="drop"></div></div><div class="handle end"><div class="drop"></div></div></div>
+<div id="errbox"></div>
+
+<script src="xterm.min.js"></script>
+<script src="xterm-addon-fit.min.js"></script>
+<script>
+(function () {
+  var HAS_BRIDGE = (typeof Android !== 'undefined');
+  function bridge(name) {
+    if (!HAS_BRIDGE || !Android[name]) return;
+    try { Android[name].apply(Android, Array.prototype.slice.call(arguments, 1)); } catch (e) {}
+  }
+  function log(msg) {
+    bridge('log', String(msg));
+    try { console.log(msg); } catch (e) {}
+  }
+  function showErr(msg) {
+    var e = document.getElementById('errbox');
+    if (e) { e.style.display = 'block'; e.textContent = String(msg); }
+    log('ERR ' + msg);
+  }
+  window.onerror = function (msg, src, line) {
+    log('JS error: ' + msg + ' @ ' + src + ':' + line);
+    return false;
+  };
+
+  // ── Theme palettes ─────────────────────────────────────────────────
+  var THEMES = {
+    MATRIX: {
+      background: '#000000', foreground: '#e8e8e8', cursor: '#00ff41',
+      cursorAccent: '#000000', selectionBackground: '#3b5f8a',
+      black: '#1a1a1a', red: '#ff5555', green: '#50fa7b', yellow: '#ffb86c',
+      blue: '#6272a4', magenta: '#ff79c6', cyan: '#8be9fd', white: '#f8f8f2',
+      brightBlack: '#44475a', brightRed: '#ff6e6e', brightGreen: '#69ff94',
+      brightYellow: '#ffff87', brightBlue: '#d6acff', brightMagenta: '#ff92df',
+      brightCyan: '#a4ffff', brightWhite: '#ffffff'
+    },
+    SOLARIZED_DARK: {
+      background: '#002b36', foreground: '#839496', cursor: '#93a1a1',
+      cursorAccent: '#002b36', selectionBackground: '#174652',
+      black: '#073642', red: '#dc322f', green: '#859900', yellow: '#b58900',
+      blue: '#268bd2', magenta: '#d33682', cyan: '#2aa198', white: '#eee8d5',
+      brightBlack: '#586e75', brightRed: '#cb4b16', brightGreen: '#586e75',
+      brightYellow: '#657b83', brightBlue: '#839496', brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1', brightWhite: '#fdf6e3'
+    },
+    DRACULA: {
+      background: '#282a36', foreground: '#f8f8f2', cursor: '#f8f8f2',
+      cursorAccent: '#282a36', selectionBackground: '#565a77',
+      black: '#21222c', red: '#ff5555', green: '#50fa7b', yellow: '#f1fa8c',
+      blue: '#bd93f9', magenta: '#ff79c6', cyan: '#8be9fd', white: '#f8f8f2',
+      brightBlack: '#6272a4', brightRed: '#ff6e6e', brightGreen: '#69ff94',
+      brightYellow: '#ffffa5', brightBlue: '#d6acff', brightMagenta: '#ff92df',
+      brightCyan: '#a4ffff', brightWhite: '#ffffff'
+    },
+    NORD: {
+      background: '#2e3440', foreground: '#d8dee9', cursor: '#d8dee9',
+      cursorAccent: '#2e3440', selectionBackground: '#56607a',
+      black: '#3b4252', red: '#bf616a', green: '#a3be8c', yellow: '#ebcb8b',
+      blue: '#81a1c1', magenta: '#b48ead', cyan: '#88c0d0', white: '#e5e9f0',
+      brightBlack: '#4c566a', brightRed: '#bf616a', brightGreen: '#a3be8c',
+      brightYellow: '#ebcb8b', brightBlue: '#81a1c1', brightMagenta: '#b48ead',
+      brightCyan: '#8fbcbb', brightWhite: '#eceff4'
+    }
+  };
+
+  function applyBodyBg(theme) {
+    try {
+      document.body.style.background = theme.background;
+      document.documentElement.style.background = theme.background;
+    } catch (e) {}
+  }
+
+  var host = document.getElementById('terminal');
+  var term, fitAddon;
+  try {
+    term = new Terminal({
+      theme: THEMES.MATRIX,
+      fontFamily: 'monospace',
+      fontSize: 14,
+      lineHeight: 1.2,
+      cursorBlink: true,
+      cursorStyle: 'block',
+      scrollback: 10000,
+      convertEol: false,
+      allowTransparency: false,
+      allowProposedApi: true
+    });
+    fitAddon = new FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(host);
+    // Typing goes through Android's own input connection, not this hidden
+    // textarea. Marking it inputmode=none stops the browser engine from
+    // re-opening the keyboard on every touch (for example while scrolling
+    // after the keyboard was dismissed); the app opens it on a tap instead.
+    try { term.textarea.setAttribute('inputmode', 'none'); } catch (e) {}
+    applyBodyBg(THEMES.MATRIX);
+  } catch (e) {
+    showErr('Terminal failed to start: ' + (e && e.message ? e.message : e));
+    return;
+  }
+
+  // ── Sizing ─────────────────────────────────────────────────────────
+  // Bytes that arrive before the first fit are held back so they wrap at
+  // the real width instead of the 80-column default.
+  var pending = [];
+  var sizedOnce = false;
+  var fitTimer = null;
+  var lastCols = 0, lastRows = 0;
+
+  // The grid follows the view on every step of the keyboard sliding in or
+  // out, but the server is told only once the size has settled. Each
+  // notice makes full-screen programs (tmux, vim, an agent's interface)
+  // repaint everything, and a repaint per animation step is what makes
+  // the screen stutter while the keyboard moves.
+  var notifyTimer = null, sentCols = 0, sentRows = 0;
+  function notifySize() {
+    if (notifyTimer) clearTimeout(notifyTimer);
+    notifyTimer = setTimeout(function () {
+      notifyTimer = null;
+      if (term.cols === sentCols && term.rows === sentRows) return;
+      sentCols = term.cols; sentRows = term.rows;
+      bridge('onResize', term.cols, term.rows);
+    }, sentCols ? 150 : 0);          // the very first size goes out at once
+  }
+
+  function doFit() {
+    if (fitTimer) return;
+    // Coalesce bursts (the keyboard animation fires a resize per frame).
+    fitTimer = setTimeout(function () {
+      fitTimer = null;
+      try {
+        var rect = host.getBoundingClientRect();
+        if (rect.width < 10 || rect.height < 10) { setTimeout(doFit, 80); return; }
+        var wasAtBottom = isAtBottom();
+        fitAddon.fit();
+        if (term.cols !== lastCols || term.rows !== lastRows) {
+          lastCols = term.cols; lastRows = term.rows;
+          notifySize();
+        }
+        if (wasAtBottom) term.scrollToBottom();
+        if (!sizedOnce) {
+          sizedOnce = true;
+          var arr = pending; pending = [];
+          for (var i = 0; i < arr.length; i++) term.write(arr[i]);
+        }
+      } catch (e) {
+        log('fit error: ' + (e && e.message ? e.message : e));
+      }
+    }, 30);
+  }
+
+  window.addEventListener('resize', doFit);
+  try { new ResizeObserver(doFit).observe(host); } catch (e) {}
+  setTimeout(doFit, 60);
+
+  // ── Input ──────────────────────────────────────────────────────────
+  term.onData(function (data) { bridge('onInput', data); });
+
+  // ── Scroll position → Kotlin (drives the "jump to latest" button) ──
+  function isAtBottom() {
+    var b = term.buffer.active;
+    return b.viewportY >= b.baseY;
+  }
+  var lastReportedBottom = true;
+  function reportScroll() {
+    var at = isAtBottom();
+    if (at !== lastReportedBottom) {
+      lastReportedBottom = at;
+      bridge('onScrollState', at);
+    }
+  }
+  term.onScroll(reportScroll);
+  term.onWriteParsed && term.onWriteParsed(reportScroll);
+
+  // ── The line under the cursor → Kotlin (command suggestions) ───────
+  // Everything on the cursor's line up to the cursor, with rows the
+  // terminal wrapped joined back together. Nothing while a full-screen
+  // program owns the display.
+  function cursorLine() {
+    var buf = term.buffer.active;
+    if (buf.type === 'alternate') return null;
+    var y = buf.baseY + buf.cursorY, line = buf.getLine(y);
+    if (!line) return null;
+    var text = line.translateToString(false, 0, buf.cursorX), guard = 0;
+    while (line && line.isWrapped && y > 0 && guard++ < 8) {
+      y--; line = buf.getLine(y);
+      if (line) text = line.translateToString(false) + text;
+    }
+    return text;
+  }
+  // The last lines on screen, down to the cursor. Only produced when the
+  // owner turned on AI suggestions and allowed the screen to be shared.
+  var shareScreen = false, lastScreenTail = null;
+  window.setScreenReports = function (on) { shareScreen = !!on; lastScreenTail = null; };
+  function screenTail(n) {
+    var buf = term.buffer.active, end = buf.baseY + buf.cursorY, out = [];
+    for (var y = Math.max(0, end - n); y <= end; y++) {
+      var l = buf.getLine(y);
+      if (l) out.push(l.translateToString(true));
+    }
+    return out.join('\n');
+  }
+
+  var lastCursorLine, cursorLineTimer = 0;
+  function reportCursorLine() {
+    if (cursorLineTimer) return;
+    cursorLineTimer = setTimeout(function () {
+      cursorLineTimer = 0;
+      var text = null;
+      try { text = cursorLine(); } catch (e) {}
+      if (shareScreen && text !== null) {
+        // Sent before the line itself, so it is there when the line is acted on.
+        try {
+          var tail = screenTail(40);
+          if (tail !== lastScreenTail) { lastScreenTail = tail; bridge('onScreenTail', tail); }
+        } catch (e) {}
+      }
+      if (text === lastCursorLine) return;
+      lastCursorLine = text;
+      bridge('onCursorLine', text === null ? '' : text, text !== null);
+    }, 90);
+  }
+  term.onWriteParsed && term.onWriteParsed(reportCursorLine);
+  term.onCursorMove && term.onCursorMove(reportCursorLine);
+
+  // ── Selection → Kotlin ─────────────────────────────────────────────
+  function reportSelection() {
+    // Also say which screen row the selection starts on, so the Copy /
+    // Paste bar can keep out of its way.
+    var top = -1;
+    try {
+      var pos = term.getSelectionPosition();
+      if (pos) top = pos.start.y - term.buffer.active.viewportY;
+    } catch (e) {}
+    bridge('onSelectionChange', term.getSelection() || '', top);
+  }
+  term.onSelectionChange(reportSelection);
+
+  // ── Selection handles ──────────────────────────────────────────────
+  // A long press selects a word; once the finger lifts, a handle hangs
+  // under each end of the selection and can be dragged to move that end.
+  var hStart = document.querySelector('.handle.start'), hEnd = document.querySelector('.handle.end');
+  var handlesShown = false;
+  var handleDrag = null;        // { fixed: {col, abs} } while a handle is being dragged
+
+  // Both ends of the selection as cells, the end one inclusive.
+  function selectionEnds() {
+    var p = term.hasSelection() ? term.getSelectionPosition() : null;
+    if (!p) return null;
+    var e = { col: p.end.x - 1, abs: p.end.y };
+    if (e.col < 0) { e = { col: term.cols - 1, abs: p.end.y - 1 }; }
+    return { s: { col: p.start.x, abs: p.start.y }, e: e };
+  }
+
+  function putHandle(el, col, abs, m, isStart) {
+    var row = abs - term.buffer.active.viewportY;
+    if (row < 0 || row >= term.rows) { el.style.display = 'none'; return; }
+    var x = m.left + col * m.cw, y = m.top + (row + 1) * m.ch + shift;
+    // The start handle hangs to the left and the end one to the right,
+    // unless that would put it off the screen: then it flips over.
+    var left = isStart;
+    if (isStart && x - 22 < 0) left = false;
+    if (!isStart && x + 22 > document.documentElement.clientWidth) left = true;
+    el.classList.toggle('left', left);
+    el.classList.toggle('right', !left);
+    var px = left ? x - 44 : x;
+    el.style.display = 'block';
+    el.style.transform = 'translate3d(' + px.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0)';
+    return [px, y];
+  }
+
+  // Tell the app where the handles are, so the system's edge swipe for
+  // "back" does not steal a drag that starts on one of them.
+  var lastHandleSpots = '';
+  function reportHandles(a, b) {
+    var spots = [a ? a[0] : -1, a ? a[1] : -1, b ? b[0] : -1, b ? b[1] : -1];
+    var key = spots.map(function (n) { return Math.round(n); }).join(',');
+    if (key === lastHandleSpots) return;
+    lastHandleSpots = key;
+    bridge('onHandles', spots[0], spots[1], spots[2], spots[3]);
+  }
+
+  function placeHandles() {
+    var r = selectionEnds();
+    // Not while the long press that started the selection is still down.
+    if (!r || (t && t.mode === 'select')) {
+      hStart.style.display = 'none'; hEnd.style.display = 'none'; handlesShown = false;
+      reportHandles(null, null);
+      return;
+    }
+    var m = metrics();
+    var a = putHandle(hStart, r.s.col, r.s.abs, m, true);
+    var b = putHandle(hEnd, r.e.col + 1, r.e.abs, m, false);
+    handlesShown = true;
+    reportHandles(a, b);
+  }
+
+  function wireHandle(el, isStart) {
+    var lastAuto = 0;
+    el.addEventListener('touchstart', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      var r = selectionEnds();
+      if (!r) return;
+      // The end that is not being dragged stays where it is.
+      handleDrag = { fixed: isStart ? r.e : r.s };
+    }, { passive: false });
+    el.addEventListener('touchmove', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!handleDrag || !ev.touches.length) return;
+      var p = ev.touches[0], m = metrics();
+      // The handle hangs below its row, so aim at the row above the finger.
+      var y = p.clientY - m.ch / 2 - 14;
+      var c = cellAt(p.clientX, y);
+      selectRange(handleDrag.fixed, { col: c.col, abs: c.abs });
+      // Dragging against the top or bottom edge scrolls to reach more text.
+      var now = performance.now(), bottom = m.top + term.rows * m.ch;
+      if (now - lastAuto > 90 && !inFullScreenApp()) {
+        if (p.clientY < m.top + 24) { term.scrollLines(-1); lastAuto = now; }
+        else if (p.clientY > bottom - 8) { term.scrollLines(1); lastAuto = now; }
+      }
+      placeHandles();
+    }, { passive: false });
+    var done = function (ev) { ev.preventDefault(); ev.stopPropagation(); handleDrag = null; placeHandles(); };
+    el.addEventListener('touchend', done, { passive: false });
+    el.addEventListener('touchcancel', done, { passive: false });
+  }
+  wireHandle(hStart, true);
+  wireHandle(hEnd, false);
+
+  term.onSelectionChange(placeHandles);
+  term.onScroll(placeHandles);
+  term.onRender(function () { if (handlesShown || term.hasSelection()) placeHandles(); });
+
+  // ── Touch: scroll, fling, long-press select ────────────────────────
+  // xterm.js has no real touch support and only ever scrolls by whole
+  // lines. To make the terminal follow the finger like any native list,
+  // the row layer is displaced by the sub-line remainder with a GPU
+  // transform, and whole lines are handed to xterm as they are crossed.
+  // Everything is applied once per animation frame.
+  function metrics() {
+    var scr = host.querySelector('.xterm-screen') || host;
+    var r = scr.getBoundingClientRect();
+    return { left: r.left, top: r.top, cw: r.width / term.cols, ch: r.height / term.rows };
+  }
+  function cellAt(x, y) {
+    var m = metrics();
+    var col = Math.floor((x - m.left) / m.cw);
+    var row = Math.floor((y - m.top) / m.ch);
+    col = Math.max(0, Math.min(term.cols - 1, col));
+    row = Math.max(0, Math.min(term.rows - 1, row));
+    return { col: col, row: row, abs: row + term.buffer.active.viewportY };
+  }
+
+  var screenEl = null;
+  var shift = 0;        // px the rows are currently displaced (+ = down)
+  var lineAcc = 0;      // leftover px in line-stepped mode (full-screen apps)
+  function setShift(px) {
+    shift = px;
+    if (!screenEl) screenEl = host.querySelector('.xterm-screen');
+    if (screenEl) screenEl.style.transform = px ? 'translate3d(0,' + px.toFixed(2) + 'px,0)' : '';
+    if (handlesShown) placeHandles();
+  }
+
+  // Scrolls the view by n lines (+ = older output) and redraws in this
+  // very frame; returns how many lines it really moved (0 at an end).
+  //
+  // Left alone, xterm answers a scroll by rebuilding every row on its
+  // next frame, and then every row a second time for the selection
+  // layer. That is far too much work per crossed line, and being a frame
+  // late it would also flicker against the displacement. Instead the row
+  // elements already on screen are rotated (the ones that scrolled out
+  // become the ones that scrolled in) and only those are redrawn.
+  function stepLines(n) {
+    var buf = term.buffer.active;
+    var before = buf.viewportY;
+    term.scrollLines(-n);
+    var moved = before - buf.viewportY;
+    if (!moved) return 0;
+    try {
+      var core = term._core, rs = core._renderService;
+      var d = rs._renderDebouncer, r = rs._renderer.value, sel = core._selectionService;
+      if (sel._refreshAnimationFrame) {
+        cancelAnimationFrame(sel._refreshAnimationFrame);
+        sel._refreshAnimationFrame = undefined;
+      }
+      if (d._animationFrame) { cancelAnimationFrame(d._animationFrame); d._animationFrame = undefined; }
+
+      var rows = term.rows, k = Math.abs(moved), els = r._rowElements, box = r._rowContainer, i, el;
+      if (term.hasSelection()) {
+        // The highlight has to move too; xterm's own path redraws rows and
+        // highlight together.
+        d._rowStart = undefined; d._rowEnd = undefined;
+        sel._refresh();
+        d._innerRefresh();
+      } else if (k < rows && els && box && els.length === rows) {
+        if (moved > 0) {
+          for (i = 0; i < k; i++) { el = els.pop(); box.insertBefore(el, box.firstChild); els.unshift(el); }
+          d._rowStart = 0; d._rowEnd = k - 1;
+        } else {
+          for (i = 0; i < k; i++) { el = els.shift(); box.appendChild(el); els.push(el); }
+          d._rowStart = rows - k; d._rowEnd = rows - 1;
+        }
+        d._rowCount = rows;
+        d._innerRefresh();
+      } else {
+        d._innerRefresh();          // a whole screen or more: plain full redraw
+      }
+    } catch (e) {
+      try { term.refresh(0, term.rows - 1); } catch (e2) {}
+    }
+    return moved;
+  }
+
+  function inFullScreenApp() {
+    var modes = term.modes || {};
+    return term.buffer.active.type === 'alternate' ||
+      (modes.mouseTrackingMode && modes.mouseTrackingMode !== 'none');
+  }
+
+  // Whole-line scrolling for full-screen apps. Positive n = towards older
+  // output (finger moved down).
+  function scrollByLines(n, x, y) {
+    if (!n) return;
+    var modes = term.modes || {};
+    var count = Math.min(Math.abs(n), 40);
+    var seq = '', i;
+    if (modes.mouseTrackingMode && modes.mouseTrackingMode !== 'none') {
+      // The app wants the mouse (tmux, vim, htop): send wheel events.
+      var c = cellAt(x, y);
+      var one = '\x1b[<' + (n > 0 ? 64 : 65) + ';' + (c.col + 1) + ';' + (c.row + 1) + 'M';
+      for (i = 0; i < count; i++) seq += one;
+      bridge('onInput', seq);
+    } else if (term.buffer.active.type === 'alternate') {
+      // No mouse support (less, man): arrow keys scroll it.
+      var app = !!modes.applicationCursorKeysMode;
+      var key = n > 0 ? (app ? '\x1bOA' : '\x1b[A') : (app ? '\x1bOB' : '\x1b[B');
+      for (i = 0; i < count; i++) seq += key;
+      bridge('onInput', seq);
+    } else {
+      term.scrollLines(-n);
+    }
+  }
+
+  // Moves the view by dy px (+ = content moves down = older output).
+  // Returns false when an end of the scrollback stopped the movement.
+  function scrollPx(dy, x, y) {
+    if (!dy) return true;
+    var m = metrics();
+    if (inFullScreenApp()) {
+      if (shift) setShift(0);
+      lineAcc += dy;
+      var n = (lineAcc / m.ch) | 0;
+      if (n) { scrollByLines(n, x, y); lineAcc -= n * m.ch; }
+      return true;
+    }
+    var buf = term.buffer.active;
+    var total = shift + dy;
+    // Only as many rows exist as fit on screen, so a displaced layer leaves
+    // a strip of less than one row empty. Rounding this way keeps that strip
+    // on the side the text is leaving and the incoming line fully drawn.
+    var lines = dy > 0 ? Math.ceil(total / m.ch) : Math.floor(total / m.ch);
+    var rest = total - lines * m.ch;
+    var free = true;
+    if (lines && stepLines(lines) !== lines) { rest = 0; free = false; }   // reached an end
+    setShift(rest);
+    return free;
+  }
+
+  var pendingDy = 0, pendX = 0, pendY = 0, scrollRaf = 0;
+  function queueScroll(dy, x, y) {
+    pendingDy += dy; pendX = x; pendY = y;
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(function () {
+      scrollRaf = 0;
+      var d = pendingDy; pendingDy = 0;
+      scrollPx(d, pendX, pendY);
+    });
+  }
+
+  // Ease the leftover displacement to the nearest whole line.
+  var settleRaf = 0;
+  function settle() {
+    lineAcc = 0;
+    if (!shift) return;
+    var m = metrics();
+    if (Math.abs(shift) > m.ch / 2) {
+      var dir = shift < 0 ? 1 : -1;
+      if (stepLines(-dir)) setShift(shift + dir * m.ch);
+    }
+    var from = shift, t0 = performance.now();
+    function step(now) {
+      var k = Math.min(1, (now - t0) / 110);
+      k = 1 - (1 - k) * (1 - k);
+      setShift(k >= 1 ? 0 : from * (1 - k));
+      settleRaf = k < 1 ? requestAnimationFrame(step) : 0;
+    }
+    settleRaf = requestAnimationFrame(step);
+  }
+
+  var flingRaf = 0;
+  function fling(v, x, y) {          // v in px per ms
+    var last = performance.now();
+    v = Math.max(-9, Math.min(9, v));
+    function step(now) {
+      var dt = Math.min(34, now - last); last = now;
+      var free = scrollPx(v * dt, x, y);
+      v *= Math.exp(-dt / 650);      // same feel as a native list coasting to a stop
+      if (free && Math.abs(v) > 0.035) flingRaf = requestAnimationFrame(step);
+      else { flingRaf = 0; settle(); }
+    }
+    flingRaf = requestAnimationFrame(step);
+  }
+
+  // Stops any coasting or settling; returns true if something was moving.
+  function stopMotion() {
+    var moving = !!(flingRaf || settleRaf);
+    if (flingRaf) { cancelAnimationFrame(flingRaf); flingRaf = 0; }
+    if (settleRaf) { cancelAnimationFrame(settleRaf); settleRaf = 0; }
+    return moving;
+  }
+
+  var LONG_PRESS_MS = 420, SLOP = 8;
+  var t = null;            // the active single-finger gesture
+  var hadSelection = false;
+
+  function wordAt(c) {
+    var line = term.buffer.active.getLine(c.abs);
+    var text = line ? line.translateToString(false) : '';
+    var isWord = function (ch) { return ch !== undefined && ch !== ' ' && ch !== ' ' && ch !== ''; };
+    var s = c.col, e = c.col;
+    if (!isWord(text[c.col])) return { start: c.col, end: c.col, abs: c.abs };
+    while (s > 0 && isWord(text[s - 1])) s--;
+    while (e < term.cols - 1 && isWord(text[e + 1])) e++;
+    return { start: s, end: e, abs: c.abs };
+  }
+
+  function selectRange(a, b) {
+    // a, b: {col, abs}; order them, then select inclusively.
+    var first = a, last = b;
+    if (b.abs < a.abs || (b.abs === a.abs && b.col < a.col)) { first = b; last = a; }
+    var len = (last.abs - first.abs) * term.cols + (last.col - first.col) + 1;
+    term.select(first.col, first.abs, len);
+  }
+
+  function cancelGesture() {
+    if (t) { clearTimeout(t.timer); t = null; }
+    if (!flingRaf) settle();
+  }
+
+  host.addEventListener('touchstart', function (ev) {
+    ev.stopPropagation();            // xterm's own (line-stepped) touch scrolling stays out of it
+    var wasMoving = stopMotion();
+    if (ev.touches.length !== 1) { cancelGesture(); return; }
+    var p = ev.touches[0];
+    hadSelection = term.hasSelection();
+    t = {
+      x0: p.clientX, y0: p.clientY, x: p.clientX, y: p.clientY,
+      // Touching a coasting view just stops it: no tap, no selection.
+      mode: wasMoving ? 'scroll' : 'pending',
+      caught: wasMoving, vy: 0, lastT: performance.now(), anchor: null, timer: 0
+    };
+    if (!wasMoving) {
+      t.timer = setTimeout(function () {
+        if (!t || t.mode !== 'pending') return;
+        t.mode = 'select';
+        var w = wordAt(cellAt(t.x, t.y));
+        t.anchor = w;
+        term.select(w.start, w.abs, w.end - w.start + 1);
+        // xterm stays silent when the very same text is selected again
+        // after being cleared, so say it ourselves.
+        reportSelection();
+        bridge('haptic');
+      }, LONG_PRESS_MS);
+    }
+  }, { capture: true, passive: true });
+
+  host.addEventListener('touchmove', function (ev) {
+    ev.stopPropagation();
+    if (!t || ev.touches.length !== 1) return;
+    var p = ev.touches[0];
+    var now = performance.now();
+    var dy = p.clientY - t.y;
+    if (t.mode === 'pending') {
+      if (Math.abs(p.clientX - t.x0) > SLOP || Math.abs(p.clientY - t.y0) > SLOP) {
+        clearTimeout(t.timer);
+        t.mode = 'scroll';
+        // Start from here, so the text does not jump by the slop distance.
+        dy = 0;
+      }
+    }
+    if (t.mode === 'scroll') {
+      if (dy) {
+        queueScroll(dy, p.clientX, p.clientY);
+        var dt = Math.max(1, now - t.lastT);
+        t.vy = 0.6 * t.vy + 0.4 * (dy / dt);          // px per ms, smoothed
+      }
+      ev.preventDefault();
+    } else if (t.mode === 'select') {
+      var c = cellAt(p.clientX, p.clientY);
+      var a = t.anchor;
+      var before = c.abs < a.abs || (c.abs === a.abs && c.col < a.start);
+      if (before) selectRange({ col: c.col, abs: c.abs }, { col: a.end, abs: a.abs });
+      else selectRange({ col: a.start, abs: a.abs }, { col: Math.max(c.col, c.abs === a.abs ? a.end : c.col), abs: c.abs });
+      ev.preventDefault();
+    }
+    t.x = p.clientX; t.y = p.clientY; t.lastT = now;
+  }, { capture: true, passive: false });
+
+  host.addEventListener('touchend', function (ev) {
+    ev.stopPropagation();
+    if (!t) return;
+    clearTimeout(t.timer);
+    var g = t; t = null;
+    if (g.mode === 'scroll') {
+      ev.preventDefault();
+      // Flush what the last frame has not applied yet, then coast or settle.
+      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; var d = pendingDy; pendingDy = 0; scrollPx(d, g.x, g.y); }
+      if (performance.now() - g.lastT < 70 && Math.abs(g.vy) > 0.2) fling(g.vy, g.x, g.y);
+      else settle();
+    } else if (g.mode === 'select') {
+      ev.preventDefault();   // keep the selection: no click, no keyboard
+      placeHandles();
+    } else if (hadSelection) {
+      // A plain tap while something is selected just dismisses it.
+      term.clearSelection();
+      ev.preventDefault();
+    } else {
+      // A tap on a web address shows it in full, to open or copy.
+      var c = cellAt(g.x, g.y), link = null;
+      try { link = urlAt(c.col, c.abs); } catch (e) {}
+      if (link) { ev.preventDefault(); bridge('openUrl', link); }
+    }
+    // Otherwise it is a tap: let the click through so xterm takes focus
+    // and the soft keyboard opens.
+  }, { capture: true, passive: false });
+
+  host.addEventListener('touchcancel', function (ev) { ev.stopPropagation(); cancelGesture(); },
+    { capture: true, passive: true });
+
+  // Safety net: if a gesture ever ends without its final event reaching
+  // us, do not leave the text parked between two lines.
+  setInterval(function () {
+    if (!t && !flingRaf && !settleRaf && !scrollRaf && shift) settle();
+  }, 500);
+
+  host.addEventListener('contextmenu', function (ev) { ev.preventDefault(); }, true);
+
+  // A tap focuses the terminal and asks Android for the keyboard.
+  document.addEventListener('click', function () {
+    try { term.focus(); } catch (e) {}
+    bridge('onTap');
+  }, true);
+
+  // ── Kotlin → JS ────────────────────────────────────────────────────
+
+  // Raw SSH bytes, base64-encoded. Kotlin sends the next piece only after
+  // it hears back that this one has been taken in, so the terminal is
+  // never handed more than it can show.
+  function written() { bridge('onWritten'); }
+  window.writeOutput = function (b64) {
+    try {
+      var binary = atob(b64);
+      var bytes = new Uint8Array(binary.length);
+      for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      if (!sizedOnce) { pending.push(bytes); doFit(); written(); return; }
+      // A few bytes are almost always the echo of a key press: have them
+      // parsed right now instead of on the next timer tick.
+      if (bytes.length <= 256) { try { term._core._writeBuffer.handleUserInput(); } catch (e2) {} }
+      term.write(bytes, written);
+    } catch (e) {
+      log('writeOutput error: ' + (e && e.message ? e.message : e));
+      written();
+    }
+  };
+
+  window.focusTerminal = function () { try { term.focus(); } catch (e) {} };
+  window.blurTerminal = function () { try { term.blur(); } catch (e) {} };
+
+  window.setTerminalFontSize = function (size) {
+    try {
+      var n = Number(size);
+      if (n && term.options.fontSize !== n) { term.options.fontSize = n; doFit(); }
+    } catch (e) { log('setTerminalFontSize: ' + e.message); }
+  };
+
+  window.setTerminalTheme = function (name) {
+    try {
+      var theme = THEMES[name] || THEMES.MATRIX;
+      term.options.theme = theme;
+      applyBodyBg(theme);
+    } catch (e) { log('setTerminalTheme: ' + e.message); }
+  };
+
+  window.setCursorStyle = function (style) {
+    try { term.options.cursorStyle = String(style).toLowerCase(); } catch (e) {}
+  };
+
+  window.setCursorBlink = function (on) {
+    try { term.options.cursorBlink = !!on; } catch (e) {}
+  };
+
+  window.scrollTerminal = function (delta) {
+    try {
+      stopMotion(); setShift(0); lineAcc = 0;
+      if (delta === 'top') term.scrollToTop();
+      else if (delta === 'bottom') term.scrollToBottom();
+      else term.scrollLines(Number(delta));
+    } catch (e) { log('scrollTerminal: ' + e.message); }
+  };
+
+  window.clearSelection = function () { try { term.clearSelection(); } catch (e) {} };
+  window.selectAllText = function () { try { term.selectAll(); } catch (e) {} };
+
+  // ── Scrollback search (case-insensitive, highlights the match) ─────
+  var search = { query: '', row: -1, col: -1 };
+
+  function doSearch(query, dir) {
+    try {
+      if (!query) return false;
+      var q = String(query).toLowerCase();
+      var buf = term.buffer.active;
+      var total = buf.length;
+      if (!total) return false;
+      if (q !== search.query) { search = { query: q, row: -1, col: -1 }; }
+      var startRow = search.row >= 0 ? search.row : (dir > 0 ? buf.viewportY - 1 : buf.viewportY + term.rows);
+      // Another hit further along the current line?
+      if (search.row >= 0) {
+        var cur = buf.getLine(search.row);
+        if (cur) {
+          var ct = cur.translateToString(true).toLowerCase();
+          var again = dir > 0 ? ct.indexOf(q, search.col + 1) : (search.col > 0 ? ct.lastIndexOf(q, search.col - 1) : -1);
+          if (again !== -1) return showHit(search.row, again, q.length);
+        }
+      }
+      for (var i = 1; i <= total; i++) {
+        var idx = (((startRow + dir * i) % total) + total) % total;
+        var line = buf.getLine(idx);
+        if (!line) continue;
+        var text = line.translateToString(true).toLowerCase();
+        var at = dir > 0 ? text.indexOf(q) : text.lastIndexOf(q);
+        if (at !== -1) return showHit(idx, at, q.length);
+      }
+      term.clearSelection();
+      return false;
+    } catch (e) { log('doSearch: ' + e.message); return false; }
+  }
+  function showHit(row, col, len) {
+    search.row = row; search.col = col;
+    term.scrollToLine(Math.max(0, row - Math.floor(term.rows / 2)));
+    term.select(col, row, len);
+    return true;
+  }
+
+  window.findNext = function (q) { return doSearch(q, +1); };
+  window.findPrev = function (q) { return doSearch(q, -1); };
+  window.clearSearch = function () { search = { query: '', row: -1, col: -1 }; term.clearSelection(); };
+
+  window.getTranscript = function () {
+    try {
+      var buf = term.buffer.active;
+      var out = [];
+      for (var i = 0; i < buf.length; i++) {
+        var l = buf.getLine(i);
+        if (l) out.push(l.translateToString(true));
+      }
+      while (out.length && out[out.length - 1] === '') out.pop();
+      return out.join('\n');
+    } catch (e) { return ''; }
+  };
+
+  // ── Links ──────────────────────────────────────────────────────────
+  // A long address (a sign-in link, say) rarely fits one row of a phone
+  // screen. It reaches the terminal in one of three forms, and all three
+  // must come out as the one complete address:
+  //   1. marked as a link by the program itself (an "OSC 8" hyperlink),
+  //   2. wrapped by the terminal because the row was full,
+  //   3. cut into rows by the program, each cut at the right edge.
+  var URL_START = /https?:\/\/[^\s"'<>]+/g;
+  var URL_MORE = /^[^\s"'<>]+/;
+
+  // Addresses that begin on buffer row y, each with the cells it covers.
+  function urlsStartingAt(y) {
+    var buf = term.buffer.active, first = buf.getLine(y), out = [];
+    if (!first) return out;
+    var text = first.translateToString(true), m;
+    URL_START.lastIndex = 0;
+    while ((m = URL_START.exec(text)) !== null) {
+      var url = m[0], spans = [{ y: y, x0: m.index, x1: m.index + url.length - 1 }];
+      var row = y, rowLen = text.length, atEnd = m.index + url.length === text.length;
+      while (atEnd && row + 1 < buf.length && spans.length < 40) {
+        var next = buf.getLine(row + 1);
+        if (!next) break;
+        var nt = next.translateToString(true), lead = 0;
+        if (!next.isWrapped) {
+          // Form 3: only if the row above was filled to the edge, and the
+          // next one carries straight on (at most a small indent).
+          if (rowLen < term.cols - 1) break;
+          lead = nt.length - nt.replace(/^\s+/, '').length;
+          if (lead > 4) break;
+        }
+        var more = URL_MORE.exec(nt.slice(lead));
+        if (!more) break;
+        url += more[0];
+        spans.push({ y: row + 1, x0: lead, x1: lead + more[0].length - 1 });
+        row++; rowLen = nt.length;
+        atEnd = lead + more[0].length === nt.length;
+      }
+      // A full stop or bracket right after an address belongs to the sentence.
+      var trimmed = url.replace(/[.,;:!?)\]}]+$/, '');
+      var last = spans[spans.length - 1];
+      last.x1 = Math.max(last.x0, last.x1 - (url.length - trimmed.length));
+      out.push({ url: trimmed, spans: spans });
+    }
+    return out;
+  }
+
+  // Form 1: the address a program attached to this cell, if any.
+  function markedUrlAt(col, y) {
+    try {
+      var core = term._core, line = core.buffer.lines.get(y);
+      var ext = line && line._extendedAttrs && line._extendedAttrs[col];
+      if (!ext || !ext.urlId) return null;
+      var data = core._oscLinkService.getLinkData(ext.urlId);
+      return (data && data.uri) || null;
+    } catch (e) { return null; }
+  }
+
+  // The address under a cell, whichever form it came in.
+  function urlAt(col, y) {
+    var marked = markedUrlAt(col, y);
+    if (marked) return marked;
+    for (var r = Math.max(0, y - 40); r <= y; r++) {
+      var found = urlsStartingAt(r);
+      for (var i = 0; i < found.length; i++) {
+        var sp = found[i].spans;
+        for (var j = 0; j < sp.length; j++) {
+          if (sp[j].y === y && col >= sp[j].x0 && col <= sp[j].x1) return found[i].url;
+        }
+      }
+    }
+    return null;
+  }
+
+  // Every address in the recent output, newest first (for "Links on screen").
+  window.listUrls = function () {
+    var out = [], seen = {};
+    function add(u) { if (u && !seen[u]) { seen[u] = true; out.push(u); } }
+    try {
+      var buf = term.buffer.active, y, x, i;
+      for (y = buf.length - 1; y >= Math.max(0, buf.length - 500) && out.length < 30; y--) {
+        var here = urlsStartingAt(y);
+        for (i = here.length - 1; i >= 0; i--) add(here[i].url);
+        for (x = 0; x < term.cols; x++) add(markedUrlAt(x, y));
+      }
+    } catch (e) {}
+    return out;
+  };
+
+  // Links the program marked itself: open them through the app (the page
+  // has no dialogs of its own to ask with).
+  try {
+    term.options.linkHandler = {
+      activate: function (ev, uri) { bridge('openUrl', uri); },
+      allowNonHttpProtocols: false
+    };
+  } catch (e) { log('linkHandler: ' + (e && e.message ? e.message : e)); }
+
+  // Underline on hover / click for mouse users. provideLinks receives a
+  // 1-based buffer line number.
+  try {
+    term.registerLinkProvider({
+      provideLinks: function (lineNumber, callback) {
+        try {
+          var y = lineNumber - 1, links = [];
+          for (var r = Math.max(0, y - 40); r <= y; r++) {
+            urlsStartingAt(r).forEach(function (u) {
+              var sp = u.spans, covers = false;
+              for (var j = 0; j < sp.length; j++) if (sp[j].y === y) covers = true;
+              if (!covers) return;
+              var end = sp[sp.length - 1];
+              links.push({
+                range: { start: { x: sp[0].x0 + 1, y: sp[0].y + 1 }, end: { x: end.x1 + 1, y: end.y + 1 } },
+                text: u.url,
+                activate: function () { bridge('openUrl', u.url); }
+              });
+            });
+          }
+          callback(links.length ? links : undefined);
+        } catch (e) { callback(undefined); }
+      }
+    });
+  } catch (e) { log('linkProvider: ' + (e && e.message ? e.message : e)); }
+
+  bridge('onReady');
+})();
+</script>
+</body>
+</html>
