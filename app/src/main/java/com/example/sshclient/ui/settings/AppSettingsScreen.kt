@@ -443,7 +443,7 @@ fun AppSettingsScreen(
                 HorizontalDivider(color = Line)
                 SettingsRow(
                     icon = Icons.Outlined.Info,
-                    title = "SSH Client $version",
+                    title = "Pocket SSH $version",
                     subtitle = "Hosts, keys and saved logins never leave this device unless you export them."
                 )
             }

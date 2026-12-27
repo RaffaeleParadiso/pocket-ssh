@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agenthub: lets the SSH Client phone app watch coding agents on this host.
+"""agenthub: lets the Pocket SSH phone app watch coding agents on this host.
 
 Claude Code calls `agenthub.py hook` for the events registered by
 `agenthub.py install`. Each call records what the session is doing in

@@ -16,5 +16,5 @@ dependencyResolutionManagement {
         maven { url = uri("https://jitpack.io") }
     }
 }
-rootProject.name = "SSHClient"
+rootProject.name = "PocketSSH"
 include(":app")

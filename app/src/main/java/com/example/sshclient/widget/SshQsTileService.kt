@@ -19,7 +19,7 @@ class SshQsTileService : TileService() {
     private fun refresh() {
         val count = sessionManager.active.value.size
         qsTile?.apply {
-            label    = if (count > 0) "$count SSH session${if (count > 1) "s" else ""}" else "SSH Client"
+            label    = if (count > 0) "$count SSH session${if (count > 1) "s" else ""}" else "Pocket SSH"
             subtitle = if (count > 0) "active" else "tap to open"
             state    = if (count > 0) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
             updateTile()

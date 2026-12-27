@@ -166,7 +166,7 @@ private fun LockScreen(showControls: Boolean, onUnlock: () -> Unit) {
                 )
             }
             Spacer(Modifier.height(20.dp))
-            Text("SSH Client is locked", style = MaterialTheme.typography.titleLarge)
+            Text("Pocket SSH is locked", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Your sessions keep running in the background.",
@@ -207,7 +207,7 @@ internal fun showBiometricPrompt(
     }
     val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback)
     val info = BiometricPrompt.PromptInfo.Builder()
-        .setTitle("Unlock SSH Client")
+        .setTitle("Unlock Pocket SSH")
         .setSubtitle("Confirm it's you to see your hosts and sessions")
         .setAllowedAuthenticators(AUTHENTICATORS)
         .build()

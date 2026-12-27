@@ -136,7 +136,7 @@ class SshForegroundService : Service() {
         val text: String
         var big: String? = null
         when (sessions.size) {
-            0 -> { title = "SSH Client"; text = "Starting session…" }
+            0 -> { title = "Pocket SSH"; text = "Starting session…" }
             1 -> {
                 val s = sessions.first()
                 title = nameOf(s)
