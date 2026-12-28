@@ -185,6 +185,88 @@ class GeneratedKeyLoginTest {
         }
     }
 
+    // ── Exporting a key to a file for another program ───────────────────
+
+    /** The public key OpenSSH works out from the private key in [pem] ("type base64"). */
+    private fun publicKeyOpenSshDerives(keygen: String, pem: String): List<String> {
+        val dir = Files.createTempDirectory("sshclient-export").toFile()
+        try {
+            val file = File(dir, "key").apply { writeText(pem) }
+            ownerOnly(file)
+            val (exit, out) = run(dir, null, keygen, "-y", "-f", file.path)
+            assertEquals("ssh-keygen -y failed: $out", 0, exit)
+            return out.trim().lines().last().split(" ").take(2)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun exportedKeyIsTheStoredOne() {
+        val ed = SshKeyTools.generateEd25519("phone")
+        assertEquals(ed.privatePem, SshKeyTools.exportPem(ed.privatePem, "phone"))
+        val rsa = SshKeyTools.generateRsa(2048, "phone")
+        assertEquals(rsa.privatePem, SshKeyTools.exportPem(rsa.privatePem, "phone"))
+    }
+
+    @Test
+    fun exportedFileEndsInOneLineBreakWhateverWasPasted() {
+        val pem = SshKeyTools.generateEd25519("phone").privatePem
+        val pasted = "  " + pem.trim().replace("\n", "\r\n")
+        assertEquals(pem, SshKeyTools.exportPem(pasted))
+        assertEquals(pem, SshKeyTools.exportPem(pem + "\n\n"))
+    }
+
+    @Test
+    fun ed25519KeyStoredByAnEarlierVersionIsExportedInOpenSshFormat() {
+        val seed = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val exported = SshKeyTools.exportPem(SshKeyTools.ed25519Pkcs8Pem(seed), "phone")
+        assertTrue(exported.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----\n"))
+        assertTrue(exported.endsWith("-----END OPENSSH PRIVATE KEY-----\n"))
+
+        val publicBytes = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+        val publicKey = Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(publicBytes).readPublicKey()
+        assertEquals(KeyType.ED25519, signsAndVerifies(exported, null, publicKey, "session data".toByteArray()))
+    }
+
+    @Test
+    fun openSshReadsEveryKindOfExportedKey() {
+        val keygen = sshKeygen()
+        assumeTrue("ssh-keygen is not installed here", keygen != null)
+        keygen!!
+
+        val ed = SshKeyTools.generateEd25519("phone")
+        assertEquals(
+            ed.publicOpenSsh.split(" ").take(2),
+            publicKeyOpenSshDerives(keygen, SshKeyTools.exportPem(ed.privatePem, "phone"))
+        )
+
+        val rsa = SshKeyTools.generateRsa(2048, "phone")
+        assertEquals(
+            rsa.publicOpenSsh.split(" ").take(2),
+            publicKeyOpenSshDerives(keygen, SshKeyTools.exportPem(rsa.privatePem, "phone"))
+        )
+
+        // An Ed25519 key as an earlier version stored it.
+        val seed = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val publicBytes = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+        val blob = Buffer.PlainBuffer().putString("ssh-ed25519").putBytes(publicBytes).compactData
+        assertEquals(
+            listOf("ssh-ed25519", Base64.getEncoder().encodeToString(blob)),
+            publicKeyOpenSshDerives(keygen, SshKeyTools.exportPem(SshKeyTools.ed25519Pkcs8Pem(seed), "phone"))
+        )
+    }
+
+    @Test
+    fun exportedFileIsNamedAfterTheKey() {
+        assertEquals("home-server", SshKeyTools.exportFileName("home-server", "ed25519"))
+        assertEquals("My_NAS_key", SshKeyTools.exportFileName(" My NAS key ", "rsa"))
+        assertEquals("a_b", SshKeyTools.exportFileName("../a/b", "rsa"))
+        assertEquals("id_ed25519", SshKeyTools.exportFileName("", "ed25519"))
+        assertEquals("id_rsa", SshKeyTools.exportFileName("///", "RSA"))
+        assertEquals("id_key", SshKeyTools.exportFileName("  ", "ed25519-or-rsa"))
+    }
+
     @Test
     fun rsaKeyMadeInTheAppLoadsAndSigns() {
         val key = SshKeyTools.generateRsa(2048, "phone")

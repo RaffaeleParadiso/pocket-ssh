@@ -34,6 +34,8 @@ The screenshots show a test server with made-up hosts and files.
 - Sessions stay connected when you leave the app, and reconnect by themselves
   after a network change.
 - Password, key file, or keys generated and kept in the app (Ed25519, RSA).
+- A key kept in the app can be exported to a file for use in another app,
+  after you confirm with your fingerprint or screen lock.
 - Host keys are checked on every connection; a changed key stops the login.
 - Jump hosts.
 

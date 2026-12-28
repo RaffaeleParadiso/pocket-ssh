@@ -87,6 +87,36 @@ object SshKeyTools {
         return client.loadKeys(usable, null, null)
     }
 
+    /**
+     * A stored private key as the text of a key file for other programs.
+     *
+     * The key goes out as it is kept, with two repairs: an Ed25519 key that an
+     * earlier version stored as PKCS#8 is written in OpenSSH's format, the one
+     * other SSH clients expect, and the text ends in exactly one line break,
+     * without which OpenSSH calls an "OPENSSH PRIVATE KEY" file invalid.
+     * A key imported with a passphrase stays encrypted with it.
+     */
+    fun exportPem(storedPem: String, comment: String = ""): String {
+        val seed = ed25519SeedFromPkcs8(storedPem)
+        val pem = if (seed == null) storedPem else {
+            val publicKey = Ed25519PrivateKeyParameters(seed, 0).generatePublicKey().encoded
+            ed25519OpenSshPem(seed, publicKey, comment)
+        }
+        return pem.replace("\r\n", "\n").replace('\r', '\n').trim() + "\n"
+    }
+
+    /** The name suggested for an exported key file: the key's label, kept to characters every file system takes. */
+    fun exportFileName(label: String, keyType: String): String {
+        val name = label.trim().replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_', '.')
+        if (name.isNotEmpty()) return name.take(60)
+        return when (keyType.lowercase()) {
+            "ed25519" -> "id_ed25519"
+            "rsa" -> "id_rsa"
+            "ecdsa" -> "id_ecdsa"
+            else -> "id_key"
+        }
+    }
+
     private val PEM_MARKER = Regex("-----(BEGIN|END) [A-Z ]+-----")
 
     /** The 32-byte secret inside a PKCS#8 Ed25519 key, or null when [pem] is anything else. */

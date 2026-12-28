@@ -194,7 +194,9 @@ fun biometricAvailable(ctx: android.content.Context): Boolean =
 internal fun showBiometricPrompt(
     activity: FragmentActivity,
     onSuccess: () -> Unit,
-    onUnavailable: () -> Unit
+    onUnavailable: () -> Unit,
+    title: String = "Unlock Pocket SSH",
+    subtitle: String = "Confirm it's you to see your hosts and sessions"
 ) {
     if (!biometricAvailable(activity)) {
         onUnavailable()
@@ -207,8 +209,8 @@ internal fun showBiometricPrompt(
     }
     val prompt = BiometricPrompt(activity, ContextCompat.getMainExecutor(activity), callback)
     val info = BiometricPrompt.PromptInfo.Builder()
-        .setTitle("Unlock Pocket SSH")
-        .setSubtitle("Confirm it's you to see your hosts and sessions")
+        .setTitle(title)
+        .setSubtitle(subtitle)
         .setAllowedAuthenticators(AUTHENTICATORS)
         .build()
     runCatching { prompt.authenticate(info) }

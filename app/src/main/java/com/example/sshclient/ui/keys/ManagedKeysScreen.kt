@@ -4,6 +4,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,19 +16,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.sshclient.data.model.ManagedKey
+import com.example.sshclient.ssh.SshKeyTools
 import com.example.sshclient.ui.components.AppTopBar
 import com.example.sshclient.ui.components.EmptyState
 import com.example.sshclient.ui.components.PanelCard
 import com.example.sshclient.ui.components.SecretField
+import com.example.sshclient.ui.security.showBiometricPrompt
 import com.example.sshclient.ui.theme.MonoSmall
 import androidx.compose.material.icons.outlined.Key
 
@@ -53,6 +59,17 @@ fun ManagedKeysScreen(
     var showImport by remember { mutableStateOf(false) }
     var viewKey by remember { mutableStateOf<ManagedKey?>(null) }
     var deleteKey by remember { mutableStateOf<ManagedKey?>(null) }
+    var confirmExport by remember { mutableStateOf<ManagedKey?>(null) }
+    // Saved by id: the file picker is another app, and this screen may be rebuilt while it is open.
+    var exportingId by rememberSaveable { mutableStateOf<Int?>(null) }
+
+    val saveKeyFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val id = exportingId
+        exportingId = null
+        if (uri != null && id != null) viewModel.exportPrivateKey(id, uri)
+    }
 
     Scaffold(
         topBar = {
@@ -129,7 +146,49 @@ fun ManagedKeysScreen(
                 putExtra(Intent.EXTRA_TEXT, k.publicKeyOpenSsh)
             }
             ctx.startActivity(Intent.createChooser(intent, "Share public key"))
-        }, onCopy = { copyToClipboard(ctx, k.publicKeyOpenSsh, "Public key copied") })
+        }, onCopy = { copyToClipboard(ctx, k.publicKeyOpenSsh, "Public key copied") },
+            onExportPrivate = {
+                viewKey = null
+                confirmExport = k
+            })
+    }
+
+    confirmExport?.let { k ->
+        AlertDialog(
+            onDismissRequest = { confirmExport = null },
+            title = { Text("Export private key?") },
+            text = {
+                Text(
+                    if (k.encryptedPassphrase.isEmpty())
+                        "The private key of ${k.label} is saved to a file that is not encrypted. " +
+                            "Anyone who gets that file can sign in to your servers as you. " +
+                            "Delete it once the other app has the key."
+                    else
+                        "The private key of ${k.label} is saved to a file, still protected by its passphrase. " +
+                            "Delete the file once the other app has the key."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmExport = null
+                    val pick = {
+                        exportingId = k.id
+                        saveKeyFile.launch(SshKeyTools.exportFileName(k.label, k.keyType))
+                    }
+                    val activity = ctx as? FragmentActivity
+                    if (activity == null) pick() else showBiometricPrompt(
+                        activity = activity,
+                        onSuccess = pick,
+                        onUnavailable = pick, // no screen lock on this phone: nothing to ask
+                        title = "Export private key",
+                        subtitle = "Confirm it's you to save ${k.label} to a file"
+                    )
+                }) { Text("Export") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmExport = null }) { Text("Cancel") }
+            }
+        )
     }
 
     deleteKey?.let { k ->
@@ -313,7 +372,8 @@ private fun ViewKeyDialog(
     key: ManagedKey,
     onDismiss: () -> Unit,
     onShare: () -> Unit,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onExportPrivate: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -335,6 +395,12 @@ private fun ViewKeyDialog(
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodySmall
                     )
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(onClick = onExportPrivate, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Download, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export private key")
                 }
             }
         },

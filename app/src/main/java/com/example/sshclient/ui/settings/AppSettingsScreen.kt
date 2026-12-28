@@ -415,7 +415,7 @@ fun AppSettingsScreen(
             SectionLabel("Keys and backup", Modifier.padding(top = 12.dp))
             PanelCard(Modifier.fillMaxWidth()) {
                 SettingsRow(
-                    Icons.Outlined.VpnKey, "SSH keys", "Create, import and share key pairs.",
+                    Icons.Outlined.VpnKey, "SSH keys", "Create, import, share and export key pairs.",
                     onClick = onManageKeys, trailing = { Chevron() }
                 )
                 HorizontalDivider(color = Line)
